@@ -6,11 +6,10 @@
 //! registry as a single JSON file (`projects.json`). For a tiny, single-writer,
 //! per-user index that keeps the whole tool pure-Rust with no native deps.
 
-use std::cmp::Ordering;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::storage;
@@ -71,6 +70,18 @@ fn now() -> f64 {
         .unwrap_or(0.0)
 }
 
+fn sort_projects(projects: &mut [Project], now: f64) {
+    // Use `f64::total_cmp` so corrupt/NaN values can never violate strict weak
+    // ordering and panic `slice::sort_by`.
+    projects.sort_by(|a, b| {
+        let fa = frecency(a.use_count, a.last_used, now);
+        let fb = frecency(b.use_count, b.last_used, now);
+        fb.total_cmp(&fa)
+            .then_with(|| b.last_used.total_cmp(&a.last_used))
+            .then_with(|| b.seq.cmp(&a.seq))
+    });
+}
+
 // ── Persistence ─────────────────────────────────────────────────────────────
 
 /// Load the registry, returning an empty one if the file is missing.
@@ -81,17 +92,18 @@ fn load() -> Result<Registry> {
     if !path.exists() {
         return Ok(Registry::default());
     }
-    let text = std::fs::read_to_string(&path)?;
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
     if text.trim().is_empty() {
         return Ok(Registry::default());
     }
-    Ok(serde_json::from_str(&text)?)
+    serde_json::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))
 }
 
 fn save(reg: &Registry) -> Result<()> {
     storage::ensure_dirs()?;
     let text = serde_json::to_string_pretty(reg)?;
-    std::fs::write(storage::projects_db(), text)?;
+    util::atomic_write(&storage::projects_db(), text.as_bytes())?;
     Ok(())
 }
 
@@ -107,18 +119,7 @@ pub fn list_projects() -> Result<Vec<Project>> {
     let reg = load()?;
     let now = now();
     let mut projects = reg.projects;
-    projects.sort_by(|a, b| {
-        let fa = frecency(a.use_count, a.last_used, now);
-        let fb = frecency(b.use_count, b.last_used, now);
-        fb.partial_cmp(&fa)
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| {
-                b.last_used
-                    .partial_cmp(&a.last_used)
-                    .unwrap_or(Ordering::Equal)
-            })
-            .then_with(|| b.seq.cmp(&a.seq))
-    });
+    sort_projects(&mut projects, now);
     Ok(projects)
 }
 
@@ -133,6 +134,7 @@ pub fn get_project(name: &str) -> Result<Option<Project>> {
 /// new `lang` overrides the old one, but `None` keeps the existing tag
 /// (the `COALESCE` in the original SQL).
 pub fn add_project(name: &str, path: &str, lang: Option<String>) -> Result<()> {
+    util::validate_name(name, "project")?;
     let mut reg = load()?;
     let resolved = util::resolve_path(Path::new(path))
         .to_string_lossy()
@@ -211,5 +213,39 @@ mod tests {
         let recent = frecency(1, now - 60.0, now);
         let frequent = frecency(5, now - 30.0 * DAY, now);
         assert!(recent > frequent);
+    }
+
+    #[test]
+    fn sort_projects_breaks_ties_by_seq_and_handles_nan() {
+        let now = 1_000_000.0;
+        let mut projects = vec![
+            Project {
+                name: "first".into(),
+                path: "/a".into(),
+                lang: None,
+                last_used: now,
+                seq: 1,
+                use_count: 1,
+            },
+            Project {
+                name: "second".into(),
+                path: "/b".into(),
+                lang: None,
+                last_used: now,
+                seq: 2,
+                use_count: 1,
+            },
+            Project {
+                name: "corrupt".into(),
+                path: "/c".into(),
+                lang: None,
+                last_used: f64::NAN,
+                seq: 3,
+                use_count: 1,
+            },
+        ];
+        sort_projects(&mut projects, now);
+        assert_eq!(projects[0].name, "second");
+        assert_eq!(projects[1].name, "first");
     }
 }

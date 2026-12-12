@@ -14,8 +14,9 @@ use std::io;
 use std::path::PathBuf;
 
 /// Root directory for all devctl state: `$DEVCTL_HOME` or `~/.devctl`.
+/// An empty `DEVCTL_HOME` is treated as unset so it never points at CWD.
 pub fn devctl_dir() -> PathBuf {
-    if let Some(home) = env::var_os("DEVCTL_HOME") {
+    if let Some(home) = env::var_os("DEVCTL_HOME").filter(|v| !v.is_empty()) {
         PathBuf::from(home)
     } else {
         dirs::home_dir()
@@ -37,7 +38,6 @@ pub fn projects_db() -> PathBuf {
 }
 
 /// Latest machine snapshot (`profile.toml`).
-#[allow(dead_code)] // used by `snapshot`/`restore` (Milestone 2)
 pub fn profile_file() -> PathBuf {
     devctl_dir().join("profile.toml")
 }
@@ -55,6 +55,15 @@ pub fn vault_dir() -> PathBuf {
 /// Create the devctl home directory and subfolders on first use.
 pub fn ensure_dirs() -> io::Result<()> {
     std::fs::create_dir_all(devctl_dir())?;
-    std::fs::create_dir_all(vault_dir())?;
+    let vault = vault_dir();
+    let created_vault = !vault.exists();
+    std::fs::create_dir_all(&vault)?;
+    #[cfg(unix)]
+    if created_vault {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    let _ = created_vault;
     Ok(())
 }

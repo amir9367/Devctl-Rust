@@ -1,7 +1,6 @@
 # Pin the project to the stable toolchain for the host platform.
-# On this Windows machine that resolves to the MSVC host
-# (x86_64-pc-windows-msvc), which links via the VS Build Tools installed at
-# E:\VS\BuildTools + the Windows SDK. On Linux/macOS CI it resolves to the
-# native stable toolchain, so this file stays portable.
+# On Windows this resolves to the host stable toolchain (MSVC requires the
+# Visual Studio C++ Build Tools + Windows SDK). On Linux/macOS it resolves to
+# the native stable toolchain, keeping this file portable.
 [toolchain]
 channel = "stable"

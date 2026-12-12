@@ -10,7 +10,8 @@ use crate::ui;
 use crate::util;
 
 /// Minimal language-specific scaffolds — kept small on purpose. Each entry is
-/// `(relative_path, template)`; `{name}` is substituted in both.
+/// `(relative_path, template)`; `{name}` and `{pkg}` (underscore-safe identifier)
+/// are substituted in both.
 fn scaffolds(lang: &str) -> Option<Vec<(&'static str, &'static str)>> {
     match lang {
         "python" => Some(vec![
@@ -19,7 +20,7 @@ fn scaffolds(lang: &str) -> Option<Vec<(&'static str, &'static str)>> {
                 "pyproject.toml",
                 "[project]\nname = \"{name}\"\nversion = \"0.1.0\"\n",
             ),
-            ("src/{name}/__init__.py", ""),
+            ("src/{pkg}/__init__.py", ""),
             (".gitignore", "__pycache__/\n.venv/\n*.pyc\n"),
         ]),
         "node" => Some(vec![
@@ -29,6 +30,24 @@ fn scaffolds(lang: &str) -> Option<Vec<(&'static str, &'static str)>> {
                 "{\n  \"name\": \"{name}\",\n  \"version\": \"0.1.0\"\n}\n",
             ),
             (".gitignore", "node_modules/\n.env\n"),
+        ]),
+        "rust" => Some(vec![
+            ("README.md", "# {name}\n"),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/main.rs", "fn main() {\n    println!(\"Hello from {name}!\");\n}\n"),
+            (".gitignore", "/target\n"),
+        ]),
+        "go" => Some(vec![
+            ("README.md", "# {name}\n"),
+            ("go.mod", "module {name}\n\ngo 1.22\n"),
+            (
+                "main.go",
+                "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"Hello from {name}!\")\n}\n",
+            ),
+            (".gitignore", "*.exe\n"),
         ]),
         "generic" => Some(vec![("README.md", "# {name}\n"), (".gitignore", ".env\n")]),
         _ => None,
@@ -55,16 +74,21 @@ fn detect_lang(path: &std::path::Path) -> Option<String> {
 }
 
 pub fn new(name: &str, lang: &str, root: Option<PathBuf>) -> Result<i32> {
+    if let Err(e) = util::validate_name(name, "project") {
+        println!("{}", ui::red(&e.to_string()));
+        return Ok(1);
+    }
+
     let Some(files) = scaffolds(lang) else {
         println!(
-            "{} Choose: python, node, generic",
+            "{} Choose: python, node, rust, go, generic",
             ui::red(&format!("Unknown lang '{lang}'."))
         );
         return Ok(1);
     };
 
     let root = match root {
-        Some(r) => r,
+        Some(r) => util::resolve_path(&r),
         None => std::env::current_dir()?,
     };
     let project_path = root.join(name);
@@ -76,13 +100,15 @@ pub fn new(name: &str, lang: &str, root: Option<PathBuf>) -> Result<i32> {
         return Ok(1);
     }
 
+    let pkg = name.replace(['-', ' '], "_");
     for (rel, template) in files {
-        let rel = rel.replace("{name}", name);
+        let rel = rel.replace("{name}", name).replace("{pkg}", &pkg);
         let file_path = project_path.join(&rel);
         if let Some(parent) = file_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&file_path, template.replace("{name}", name))?;
+        let body = template.replace("{name}", name).replace("{pkg}", &pkg);
+        std::fs::write(&file_path, body)?;
     }
 
     let project_path = util::resolve_path(&project_path);
@@ -115,6 +141,10 @@ pub fn add(path: PathBuf, name: Option<String>, lang: Option<String>) -> Result<
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default()
     });
+    if let Err(e) = util::validate_name(&proj_name, "project") {
+        println!("{}", ui::red(&e.to_string()));
+        return Ok(1);
+    }
     db::add_project(&proj_name, &path.to_string_lossy(), resolved_lang.clone())?;
     let tag = match &resolved_lang {
         Some(l) => format!(" {}", ui::magenta(&format!("({l})"))),

@@ -121,7 +121,10 @@ enum SyncCmd {
     /// Initialise the local mirror and set the remote.
     Init { repo_url: String },
     /// Start tracking one or more dotfiles or directories.
-    Add { paths: Vec<PathBuf> },
+    Add {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
     /// Copy tracked files into the mirror, commit, and push.
     Push {
         #[arg(short = 'm', long = "message", default_value = "devctl sync")]
@@ -138,7 +141,7 @@ enum EnvCmd {
     /// Scaffold a new project folder and auto-register it.
     New {
         name: String,
-        /// python | node | generic
+        /// python | node | rust | go | generic
         #[arg(long, default_value = "generic")]
         lang: String,
         /// Parent directory to create the project in.
@@ -206,7 +209,7 @@ fn main() {
     match result {
         Ok(code) => std::process::exit(code),
         Err(e) => {
-            eprintln!("{}: {e:#}", ui::red("error"));
+            eprintln!("{}: {e:#}", ui::stderr_red("error"));
             std::process::exit(1);
         }
     }

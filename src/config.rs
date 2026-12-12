@@ -1,9 +1,9 @@
 //! Global devctl config persisted as TOML at `~/.devctl/config.toml`.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::storage;
+use crate::{storage, util};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct SyncConfig {
@@ -28,16 +28,17 @@ pub fn load() -> Result<Config> {
     if !path.exists() {
         return Ok(Config::default());
     }
-    let text = std::fs::read_to_string(&path)?;
-    let cfg: Config = toml::from_str(&text)?;
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    let cfg: Config =
+        toml::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))?;
     Ok(cfg)
 }
 
-/// Persist the config as TOML.
-#[allow(dead_code)] // used by `sync` (Milestone 2)
+/// Persist the config as TOML atomically.
 pub fn save(cfg: &Config) -> Result<()> {
     storage::ensure_dirs()?;
     let text = toml::to_string(cfg)?;
-    std::fs::write(storage::config_file(), text)?;
+    util::atomic_write(&storage::config_file(), text.as_bytes())?;
     Ok(())
 }

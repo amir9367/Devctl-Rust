@@ -8,6 +8,7 @@ use std::path::Path;
 use anyhow::Result;
 use comfy_table::{presets::UTF8_FULL, Cell, Table};
 
+use crate::commands::secret;
 use crate::storage;
 use crate::ui;
 use crate::util;
@@ -68,22 +69,26 @@ fn run_checks() -> Vec<Check> {
         )),
     }
 
-    // ── config parses ───────────────────────────────────────────────────────
-    match config::load() {
-        Ok(_) => {
+    // ── config parses (loaded once and reused below) ────────────────────────
+    let loaded_cfg = match config::load() {
+        Ok(cfg) => {
             let where_ = if storage::config_file().exists() {
                 storage::config_file().display().to_string()
             } else {
                 "defaults (no file yet)".to_string()
             };
             checks.push(Check::new(Status::Ok, "config", where_));
+            Some(cfg)
         }
-        Err(e) => checks.push(Check::new(
-            Status::Error,
-            "config",
-            format!("failed to load: {e}"),
-        )),
-    }
+        Err(e) => {
+            checks.push(Check::new(
+                Status::Error,
+                "config",
+                format!("failed to load: {e}"),
+            ));
+            None
+        }
+    };
 
     // ── project registry + stale paths ──────────────────────────────────────
     match db::list_projects() {
@@ -130,7 +135,7 @@ fn run_checks() -> Vec<Check> {
     }
 
     // ── dotfiles repo (only if sync was initialised) ────────────────────────
-    if let Ok(cfg) = config::load() {
+    if let Some(cfg) = loaded_cfg {
         if !cfg.sync.repo.is_empty() {
             if storage::dotfiles_dir().join(".git").exists() {
                 checks.push(Check::new(
@@ -148,12 +153,69 @@ fn run_checks() -> Vec<Check> {
         }
     }
 
+    // ── machine snapshot profile (only if present) ──────────────────────────
+    let profile_path = storage::profile_file();
+    if profile_path.exists() {
+        match std::fs::read_to_string(&profile_path)
+            .map_err(anyhow::Error::from)
+            .and_then(|t| toml::from_str::<toml::Value>(&t).map_err(anyhow::Error::from))
+        {
+            Ok(_) => checks.push(Check::new(
+                Status::Ok,
+                "profile",
+                profile_path.display().to_string(),
+            )),
+            Err(e) => checks.push(Check::new(
+                Status::Error,
+                "profile",
+                format!("corrupt {}: {e}", profile_path.display()),
+            )),
+        }
+    }
+
+    // ── secret vaults (only if any .enc files exist) ────────────────────────
+    let vault_dir = storage::vault_dir();
+    if let Ok(entries) = std::fs::read_dir(&vault_dir) {
+        let mut total = 0usize;
+        let mut corrupt: Vec<String> = Vec::new();
+        let min_len = (secret::SALT_LEN + secret::NONCE_LEN) as u64;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("enc") {
+                total += 1;
+                let ok = entry
+                    .metadata()
+                    .map(|m| m.len() >= min_len)
+                    .unwrap_or(false);
+                if !ok {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        corrupt.push(stem.to_string());
+                    }
+                }
+            }
+        }
+        if !corrupt.is_empty() {
+            corrupt.sort();
+            checks.push(Check::new(
+                Status::Error,
+                "vault",
+                format!("corrupt vault file(s): {}", corrupt.join(", ")),
+            ));
+        } else if total > 0 {
+            checks.push(Check::new(
+                Status::Ok,
+                "vault",
+                format!("{total} encrypted vault(s)"),
+            ));
+        }
+    }
+
     checks
 }
 
 fn write_probe(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let probe = dir.join(".devctl-write-probe");
+    let probe = dir.join(format!(".devctl-write-probe-{}", std::process::id()));
     std::fs::write(&probe, "ok")?;
     std::fs::remove_file(&probe)?;
     Ok(())

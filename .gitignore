@@ -1,5 +1,2 @@
 /target
 **/*.rs.bk
-
-# Node tooling (ancillary)
-node_modules/
